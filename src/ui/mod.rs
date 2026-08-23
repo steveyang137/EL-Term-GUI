@@ -1,5 +1,6 @@
 mod glow_renderer;
 mod preview;
+mod wgpu_glow_renderer;
 
 use std::time::{Duration, Instant};
 
@@ -37,7 +38,10 @@ impl ElTermApp {
 
         Self {
             state: AppState::default(),
-            preview: FramePreview::new(creation_context.gl.as_ref()),
+            preview: FramePreview::new(
+                creation_context.gl.as_ref(),
+                creation_context.wgpu_render_state.as_ref(),
+            ),
             chart_path: String::new(),
             video_path: String::new(),
             ui_error: None,
@@ -1271,7 +1275,10 @@ impl ElTermApp {
                     "Use GPU shader acceleration",
                 ),
             );
-            ui.label(format!("Active glow renderer: {backend}"));
+            ui.label(format!("Graphics backend: {backend}"));
+            if appearance.yellow_el_glow && !appearance.gpu_acceleration {
+                ui.label("EL effect path: CPU fallback");
+            }
             if appearance.yellow_el_glow && appearance.gpu_acceleration && gpu_available {
                 ui.label("Simulation output: physical preview pixels · display VSync");
             }

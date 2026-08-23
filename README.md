@@ -21,6 +21,13 @@ Then run:
 cargo run
 ```
 
+Linux uses the WGPU/Vulkan backend by default. To force the retained OpenGL
+backend for driver troubleshooting:
+
+```bash
+ELTERM_RENDERER=glow cargo run
+```
+
 ## Data flow
 
 ```text
@@ -61,21 +68,19 @@ The wire format is documented in [`docs/protocol.md`](docs/protocol.md).
 
 ## EL preview shader
 
-The optional yellow EL simulation uses a multi-pass OpenGL pipeline by default.
+The optional yellow EL simulation uses a multi-pass WGPU/Vulkan pipeline by default.
 The 640×400 binary `R8` input is reconstructed with nearest-neighbour sampling
 into a physical-preview-resolution emission surface. A full-resolution near
 Gaussian spread, bandwidth-efficient half-resolution far spread, phosphor color
 and grain are then evaluated on the GPU. There is no rise/fall history or
 afterimage. Spatial passes are cached between source changes so high-refresh
 repaint frames only run one direct composite pass. The previous 640×400 CPU box
-blur is kept as an automatic or manually selectable fallback. See
+blur is kept as a manually selectable fallback. See
 [`docs/el-glow.md`](docs/el-glow.md) for the model and references.
 
-The current renderer remains OpenGL after evaluating a Vulkan migration. The
-installed Intel/Mesa stack supports Vulkan, and `eframe` can run through wgpu,
-but the custom multi-pass callback must be ported from GLSL/OpenGL resources to
-WGSL/wgpu resources at the same time. The assessment and migration boundary are
-recorded in [`docs/el-glow.md`](docs/el-glow.md#vulkan-backend-assessment).
+The original GLSL/Glow renderer remains available through `ELTERM_RENDERER=glow`.
+Both GPU implementations consume the same binary `Frame` and preserve the same
+physical-resolution emission/blur pipeline.
 
 ## Video playback
 

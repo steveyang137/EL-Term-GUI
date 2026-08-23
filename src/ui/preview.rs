@@ -7,7 +7,10 @@ use eframe::{
 
 use crate::domain::frame::Frame;
 
-use super::glow_renderer::{ElGlowRenderer, PhysicalViewport, SharedElGlowRenderer};
+use super::{
+    glow_renderer::{ElGlowRenderer, PhysicalViewport, SharedElGlowRenderer},
+    wgpu_glow_renderer::WgpuElGlowRenderer,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PreviewAppearance {
@@ -42,27 +45,32 @@ pub struct FramePreview {
     uploaded_appearance: Option<PreviewAppearance>,
     gpu_queued_size: [usize; 2],
     gpu_queued_revision: Option<u64>,
-    gpu_renderer: Option<SharedElGlowRenderer>,
+    glow_renderer: Option<SharedElGlowRenderer>,
+    wgpu_renderer: Option<WgpuElGlowRenderer>,
     gpu_error: Option<String>,
     appearance: PreviewAppearance,
     repaint_samples: VecDeque<Instant>,
 }
 
 impl FramePreview {
-    pub fn new(gl: Option<&Arc<glow::Context>>) -> Self {
-        let (gpu_renderer, gpu_error) = match gl {
+    pub fn new(
+        gl: Option<&Arc<glow::Context>>,
+        wgpu_render_state: Option<&eframe::egui_wgpu::RenderState>,
+    ) -> Self {
+        let wgpu_renderer = wgpu_render_state.map(WgpuElGlowRenderer::new);
+        let (glow_renderer, glow_error) = match gl {
             Some(gl) => match ElGlowRenderer::new(gl) {
                 Ok(renderer) => (Some(Arc::new(egui::mutex::Mutex::new(renderer))), None),
                 Err(error) => {
-                    eprintln!("EL preview GPU renderer unavailable: {error}");
+                    eprintln!("EL preview Glow renderer unavailable: {error}");
                     (None, Some(error))
                 }
             },
-            None => (
-                None,
-                Some("eframe glow/OpenGL backend is unavailable".to_owned()),
-            ),
+            None => (None, None),
         };
+        let gpu_error = (wgpu_renderer.is_none() && glow_renderer.is_none()).then(|| {
+            glow_error.unwrap_or_else(|| "no WGPU or OpenGL render state is available".to_owned())
+        });
         Self {
             texture: None,
             uploaded_size: [0, 0],
@@ -70,7 +78,8 @@ impl FramePreview {
             uploaded_appearance: None,
             gpu_queued_size: [0, 0],
             gpu_queued_revision: None,
-            gpu_renderer,
+            glow_renderer,
+            wgpu_renderer,
             gpu_error,
             appearance: PreviewAppearance::default(),
             repaint_samples: VecDeque::new(),
@@ -82,17 +91,21 @@ impl FramePreview {
     }
 
     pub fn gpu_available(&self) -> bool {
-        self.gpu_renderer.is_some()
+        self.wgpu_renderer.is_some() || self.glow_renderer.is_some()
     }
 
-    pub fn backend_label(&self) -> &'static str {
-        if !self.appearance.yellow_el_glow {
-            "Disabled"
-        } else if self.gpu_effect_active() {
-            "GPU shader"
-        } else {
-            "CPU fallback"
+    pub fn backend_label(&self) -> String {
+        if self.appearance.yellow_el_glow && !self.gpu_available() {
+            return "CPU fallback".to_owned();
         }
+        self.wgpu_renderer.as_ref().map_or_else(
+            || {
+                self.glow_renderer
+                    .as_ref()
+                    .map_or_else(|| "Unavailable".to_owned(), |_| "OpenGL / Glow".to_owned())
+            },
+            |renderer| renderer.backend_label().to_owned(),
+        )
     }
 
     pub fn gpu_error(&self) -> Option<&str> {
@@ -100,7 +113,7 @@ impl FramePreview {
     }
 
     pub fn destroy(&mut self, gl: &glow::Context) {
-        if let Some(renderer) = &self.gpu_renderer {
+        if let Some(renderer) = &self.glow_renderer {
             renderer.lock().destroy(gl);
         }
     }
@@ -246,7 +259,11 @@ impl FramePreview {
         if self.gpu_queued_size == size && self.gpu_queued_revision == Some(revision) {
             return;
         }
-        if let Some(renderer) = &self.gpu_renderer {
+        if let Some(renderer) = &self.wgpu_renderer {
+            renderer.queue_frame(frame);
+            self.gpu_queued_size = size;
+            self.gpu_queued_revision = Some(revision);
+        } else if let Some(renderer) = &self.glow_renderer {
             renderer.lock().queue_frame(frame);
             self.gpu_queued_size = size;
             self.gpu_queued_revision = Some(revision);
@@ -254,12 +271,17 @@ impl FramePreview {
     }
 
     fn paint_gpu(&self, ui: &mut egui::Ui, display_size: egui::Vec2) {
-        let Some(renderer) = self.gpu_renderer.as_ref().map(Arc::clone) else {
-            return;
-        };
         let strength = self.appearance.glow_strength;
         let radius = self.appearance.glow_radius as f32;
         let (rect, _) = ui.allocate_exact_size(display_size, egui::Sense::hover());
+        if let Some(renderer) = &self.wgpu_renderer {
+            ui.painter()
+                .add(renderer.paint_callback(rect, strength, radius));
+            return;
+        }
+        let Some(renderer) = self.glow_renderer.as_ref().map(Arc::clone) else {
+            return;
+        };
         ui.painter().add(egui::PaintCallback {
             rect,
             callback: Arc::new(egui_glow::CallbackFn::new(move |info, painter| {
@@ -281,9 +303,7 @@ impl FramePreview {
     }
 
     fn gpu_effect_active(&self) -> bool {
-        self.appearance.yellow_el_glow
-            && self.appearance.gpu_acceleration
-            && self.gpu_renderer.is_some()
+        self.appearance.yellow_el_glow && self.appearance.gpu_acceleration && self.gpu_available()
     }
 
     fn record_repaint(&mut self, now: Instant) {
@@ -458,7 +478,7 @@ mod tests {
 
     #[test]
     fn missing_gpu_automatically_selects_the_cpu_fallback() {
-        let mut preview = super::FramePreview::new(None);
+        let mut preview = super::FramePreview::new(None, None);
         preview.appearance.yellow_el_glow = true;
         assert!(!preview.gpu_available());
         assert_eq!(preview.backend_label(), "CPU fallback");

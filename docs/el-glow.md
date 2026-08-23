@@ -65,39 +65,33 @@ limited because it contains no fine spatial detail. There is no simulated
 brightening, fading, or afterimage.
 
 The application requests continuous repaint while EL simulation is active and
-keeps OpenGL VSync enabled. Rendering therefore follows the active monitor's
+uses a VSync presentation mode. Rendering therefore follows the active monitor's
 configured refresh rather than imposing the old 16 ms (~60 Hz) timer. A source
 frame is still uploaded only when `AppState::frame_revision` changes. The
 spatial emission and blur passes are cached and recalculated only when that
 frame, the physical viewport size, or the glow radius changes. At intervening
 high-refresh repaints, only one direct composite pass runs.
 
-The previous separable CPU box blur is retained as a fallback. It is selected
-automatically if the OpenGL shader cannot be created, or manually by disabling
-GPU acceleration in Settings. The official egui API requires a backend-specific
-`egui_glow::CallbackFn` for custom OpenGL painting:
-<https://docs.rs/egui/0.36.1/egui/struct.PaintCallback.html>.
+The previous separable CPU box blur is retained as a fallback and can be selected
+by disabling GPU acceleration in Settings.
 
-## Vulkan backend assessment
+## Vulkan backend
 
-`eframe 0.36.1` can use its `wgpu` renderer, and wgpu treats Vulkan as a
-first-tier native backend. The current machine exposes Vulkan 1.4 through the
-Intel open-source Mesa driver, so there is no hardware or driver blocker.
+The application now selects `eframe::Renderer::Wgpu` by default and constrains
+wgpu to Vulkan unless `WGPU_BACKEND` explicitly selects another API. It requests
+the high-performance adapter and WGPU's high-throughput, VSync surface mode.
+The current machine exposes Vulkan 1.4 through the Intel open-source Mesa driver.
 
-This is not a one-line `Renderer` change because egui custom paint callbacks are
-backend-specific. A Vulkan migration must also replace `egui_glow::CallbackFn`,
-the GLSL programs and OpenGL framebuffer ownership with
-`egui_wgpu::CallbackTrait`, WGSL pipelines and wgpu textures. The intended
-mapping is straightforward: cached off-screen emission/blur passes are encoded
-in `CallbackTrait::prepare`, and the direct composite is drawn inside
-`CallbackTrait::paint`.
+The EL effect has a native WGSL implementation. Cached off-screen
+emission/blur passes are encoded through `egui_wgpu::CallbackTrait::prepare`,
+and the direct composite is drawn inside `CallbackTrait::paint` as part of
+egui's main Vulkan render pass. WGPU validation is enabled in debug builds.
 
-The immediate OpenGL optimization removes the temporal history before a backend
-migration: two full-resolution RGBA textures and an extra full-screen present
-pass are gone. The recommended next step is to measure this version at the
-target fullscreen resolution and 280 Hz. If it remains GPU-bound, implement the
-wgpu renderer behind the existing preview abstraction and keep Glow as a launch
-fallback until Vulkan has been tested on both displays.
+The previous GLSL/OpenGL implementation remains behind the same Preview
+abstraction. Start with `ELTERM_RENDERER=glow` to use it when Vulkan cannot be
+initialized. This is an explicit launch fallback because eframe creates its
+window renderer before the application object exists and cannot swap graphics
+APIs in-place.
 
 Relevant APIs:
 

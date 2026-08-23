@@ -17,16 +17,28 @@ mod video;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    let renderer = match std::env::var("ELTERM_RENDERER") {
+        Ok(value) if value.eq_ignore_ascii_case("glow") => eframe::Renderer::Glow,
+        _ => eframe::Renderer::Wgpu,
+    };
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut wgpu_options.wgpu_setup {
+        setup.instance_descriptor.backends = eframe::egui_wgpu::wgpu::Backends::from_env()
+            .unwrap_or(eframe::egui_wgpu::wgpu::Backends::VULKAN);
+        setup.power_preference = eframe::egui_wgpu::wgpu::PowerPreference::HighPerformance;
+    }
+
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("EL-Term PC")
             .with_inner_size([1180.0, 760.0])
             .with_min_inner_size([900.0, 600.0]),
-        renderer: eframe::Renderer::Glow,
+        renderer,
         glow_options: eframe::egui_glow::GlowConfiguration {
             vsync: true,
             ..Default::default()
         },
+        wgpu_options,
         ..Default::default()
     };
 
