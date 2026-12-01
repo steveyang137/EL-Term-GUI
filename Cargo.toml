@@ -20,7 +20,7 @@ gst = { package = "gstreamer", version = "0.25.3" }
 gst-app = { package = "gstreamer-app", version = "0.25.2" }
 gst-video = { package = "gstreamer-video", version = "0.25.2" }
 mpris = "2.1.0"
-phira-renderer = { git = "https://github.com/steveyang137/Phira-Render.git", rev = "c80fd49275ac0e6efa59b262ed49703f9da7bb79", optional = true }
+phira-renderer = { git = "https://github.com/steveyang137/Phira-Render.git", rev = "5387c6aa0a0c87967a99d3ea4173e4dbbdcceeda", optional = true }
 portable-pty = "0.9.0"
 rfd = "0.17.2"
 rustfft = "6.4.1"
