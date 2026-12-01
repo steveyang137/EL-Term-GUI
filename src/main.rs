@@ -3,6 +3,7 @@ mod debug;
 mod domain;
 mod fonts;
 mod games;
+mod hs_cli;
 mod music;
 mod phira;
 mod protocol;
@@ -17,6 +18,13 @@ mod video;
 use eframe::egui;
 
 fn main() -> eframe::Result {
+    if let Some(command) = std::env::args().nth(1) {
+        if let Err(error) = hs_cli::run(&command, std::env::args().skip(2).collect()) {
+            eprintln!("{error}");
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     let renderer = match std::env::var("ELTERM_RENDERER") {
         Ok(value) if value.eq_ignore_ascii_case("glow") => eframe::Renderer::Glow,
         _ => eframe::Renderer::Wgpu,

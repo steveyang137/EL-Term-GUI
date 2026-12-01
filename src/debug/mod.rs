@@ -6,6 +6,7 @@ const MAX_LOG_ENTRIES: usize = 4_000;
 pub enum TrafficKind {
     ImageKeyframe,
     ImageDelta,
+    HsFrame,
     Ack,
 }
 
@@ -14,12 +15,13 @@ impl TrafficKind {
         match self {
             Self::ImageKeyframe => "ELI1 Keyframe",
             Self::ImageDelta => "ELI1 XOR Delta",
+            Self::HsFrame => "ELH3 raw",
             Self::Ack => "ELA1 ACK",
         }
     }
 
     const fn is_frame(self) -> bool {
-        matches!(self, Self::ImageKeyframe | Self::ImageDelta)
+        matches!(self, Self::ImageKeyframe | Self::ImageDelta | Self::HsFrame)
     }
 }
 

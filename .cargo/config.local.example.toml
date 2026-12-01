@@ -1,0 +1,4 @@
+# Opt in with: cargo --config .cargo/config.local.example.toml run --features phira
+# Cargo resolves this project-level patch relative to the EL-Term-GUI root.
+[patch."https://github.com/steveyang137/Phira-Render.git"]
+phira-renderer = { path = "../Phira-Render" }

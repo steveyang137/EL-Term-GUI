@@ -15,6 +15,7 @@ use crate::{
     screen_capture::{CaptureScaleMode, ScreenCaptureState},
     sources::TestPattern,
     system_dashboard::format_bytes,
+    transport::Profile,
     video::{BinarizationMode, VideoPlaybackState},
 };
 
@@ -249,32 +250,51 @@ impl ElTermApp {
         page_heading(
             ui,
             "Phira",
-            "Playback controls backed by the independent phira-renderer library.",
+            "Playback controls backed by the optional phira-renderer Rust library.",
         );
-        ui.horizontal(|ui| {
-            ui.add(
-                egui::TextEdit::singleline(&mut self.chart_path)
-                    .hint_text("Path to .pez, chart directory, JSON or PEC")
-                    .desired_width(300.0),
+        if self.state.phira.is_available() {
+            ui.label(
+                RichText::new(format!(
+                    "Renderer: {}",
+                    self.state.phira.renderer_name().unwrap_or("Unknown")
+                ))
+                .size(12.0)
+                .color(Color32::from_rgb(75, 196, 128)),
             );
-            if ui.button("Browse…").clicked()
-                && let Some(path) = rfd::FileDialog::new()
-                    .add_filter("Phira charts", &["pez", "json", "pec"])
-                    .pick_file()
-            {
-                self.chart_path = path.to_string_lossy().into_owned();
-            }
-            if ui.button("Directory…").clicked()
-                && let Some(path) = rfd::FileDialog::new().pick_folder()
-            {
-                self.chart_path = path.to_string_lossy().into_owned();
-            }
-            if ui.button("Load").clicked() {
-                match self.state.load_chart(self.chart_path.trim()) {
-                    Ok(()) => self.ui_error = None,
-                    Err(error) => self.ui_error = Some(error),
+        } else {
+            card(ui, |ui| {
+                ui.label(RichText::new("Phira integration disabled").strong());
+                ui.label(self.state.phira.unavailable_message());
+            });
+            ui.add_space(8.0);
+        }
+
+        ui.add_enabled_ui(self.state.phira.is_available(), |ui| {
+            ui.horizontal(|ui| {
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.chart_path)
+                        .hint_text("Path to .pez, chart directory, JSON or PEC")
+                        .desired_width(300.0),
+                );
+                if ui.button("Browse…").clicked()
+                    && let Some(path) = rfd::FileDialog::new()
+                        .add_filter("Phira charts", &["pez", "json", "pec"])
+                        .pick_file()
+                {
+                    self.chart_path = path.to_string_lossy().into_owned();
                 }
-            }
+                if ui.button("Directory…").clicked()
+                    && let Some(path) = rfd::FileDialog::new().pick_folder()
+                {
+                    self.chart_path = path.to_string_lossy().into_owned();
+                }
+                if ui.button("Load").clicked() {
+                    match self.state.load_chart(self.chart_path.trim()) {
+                        Ok(()) => self.ui_error = None,
+                        Err(error) => self.ui_error = Some(error),
+                    }
+                }
+            });
         });
         self.show_error(ui);
         ui.add_space(12.0);
@@ -712,7 +732,7 @@ impl ElTermApp {
         page_heading(
             ui,
             "System Control",
-            "Live PC health and activity rendered as a standalone EL dashboard.",
+            "Live PC telemetry rendered as an EVA-inspired monochrome command interface.",
         );
         if ui.button("Use as frame source").clicked() {
             self.state.activate_system_dashboard();
@@ -977,7 +997,9 @@ impl ElTermApp {
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut self.state.debug.filters.show_tx, "Show TX");
             ui.checkbox(&mut self.state.debug.filters.show_rx, "Show RX");
-            ui.checkbox(&mut self.state.debug.filters.show_ack, "Show ELA1 ACK");
+            if self.state.device.profile == Profile::Cdc {
+                ui.checkbox(&mut self.state.debug.filters.show_ack, "Show ELA1 ACK");
+            }
             ui.checkbox(
                 &mut self.state.debug.filters.show_frame_packets,
                 "Show Frame packets",
@@ -1016,7 +1038,11 @@ impl ElTermApp {
                     metric_cell(ui, "Frame ID", self.state.metrics.frame_id.to_string());
                     metric_cell(
                         ui,
-                        "Last ACK",
+                        if self.state.device.profile == Profile::Cdc {
+                            "Last ACK"
+                        } else {
+                            "ACK (unused)"
+                        },
                         self.state
                             .metrics
                             .last_ack_frame_id
@@ -1025,7 +1051,11 @@ impl ElTermApp {
                     ui.end_row();
                     metric_cell(
                         ui,
-                        "Requested Hz",
+                        if self.state.device.profile == Profile::Cdc {
+                            "Requested Hz"
+                        } else {
+                            "Host limit (Hz)"
+                        },
                         self.state.requested_refresh_hz().to_string(),
                     );
                     metric_cell(
@@ -1106,11 +1136,19 @@ impl ElTermApp {
     }
 
     fn show_device_page(&mut self, ui: &mut egui::Ui) {
-        page_heading(
-            ui,
-            "Device",
-            "Serial / USB CDC discovery and connection management.",
+        page_heading(ui, "Device", "Select the transport and device.");
+        let mut profile = self.state.device.profile;
+        ui.add_enabled_ui(
+            !self.state.device.is_connected() && !self.state.device.connecting,
+            |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut profile, Profile::Cdc, "Serial / USB CDC");
+                    #[cfg(target_os = "linux")]
+                    ui.selectable_value(&mut profile, Profile::HsR3, "HS_R3 · FT232H bulk OUT");
+                });
+            },
         );
+        self.state.set_profile(profile);
         ui.horizontal(|ui| {
             if ui.button("Refresh devices").clicked() {
                 self.state.refresh_devices();
@@ -1133,7 +1171,7 @@ impl ElTermApp {
             .device
             .selected_device
             .and_then(|index| self.state.device.devices.get(index))
-            .map_or("No discovered device", |device| device.address.as_str());
+            .map_or("Select a device", |device| device.address.as_str());
         egui::ComboBox::from_id_salt("serial_device")
             .selected_text(selected_text)
             .width(340.0)
@@ -1146,22 +1184,32 @@ impl ElTermApp {
                     );
                 }
             });
-        ui.horizontal(|ui| {
-            ui.label("Manual device");
-            ui.add(
-                egui::TextEdit::singleline(&mut self.state.device.manual_address)
-                    .hint_text("/dev/ttyACM0 or COM3")
-                    .desired_width(220.0),
-            );
-        });
-        ui.horizontal(|ui| {
-            ui.label("Baud rate");
-            ui.add(
-                egui::DragValue::new(&mut self.state.device.baud_rate)
-                    .range(9_600..=12_000_000)
-                    .speed(9_600.0),
-            );
-        });
+        if profile == Profile::Cdc {
+            ui.horizontal(|ui| {
+                ui.label("Manual device");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.state.device.manual_address)
+                        .hint_text("/dev/ttyACM0 or COM3")
+                        .desired_width(220.0),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.label("Baud rate");
+                ui.add(
+                    egui::DragValue::new(&mut self.state.device.baud_rate)
+                        .range(9_600..=12_000_000)
+                        .speed(9_600.0),
+                );
+            });
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("Host frame limit (Hz)");
+                ui.add(
+                    egui::DragValue::new(&mut self.state.device.hs_fps)
+                        .range(1..=crate::protocol::hs::MAX_FPS),
+                );
+            });
+        }
         ui.add_space(12.0);
 
         card(ui, |ui| {
@@ -1189,21 +1237,27 @@ impl ElTermApp {
                             .as_deref()
                             .unwrap_or("—"),
                     );
-                    status_row(ui, "Protocol", "ELI1 image / ELA1 ACK");
+                    status_row(ui, "Protocol", profile.protocol());
                     status_row(
                         ui,
-                        "Requested refresh",
+                        if profile == Profile::Cdc {
+                            "Requested refresh"
+                        } else {
+                            "Host frame limit"
+                        },
                         &format!("{} Hz", self.state.requested_refresh_hz()),
                     );
-                    status_row(
-                        ui,
-                        "ACK state",
-                        if self.state.waiting_for_ack() {
-                            "Waiting"
-                        } else {
-                            "Idle"
-                        },
-                    );
+                    if profile == Profile::Cdc {
+                        status_row(
+                            ui,
+                            "ACK state",
+                            if self.state.waiting_for_ack() {
+                                "Waiting"
+                            } else {
+                                "Idle"
+                            },
+                        );
+                    }
                     status_row(
                         ui,
                         "Current Frame ID",
@@ -1226,9 +1280,13 @@ impl ElTermApp {
         });
         ui.add_space(8.0);
         ui.label(
-            RichText::new("USB CDC ignores the configured baud rate; ELI1 frames are ACK-gated.")
-                .size(11.0)
-                .color(Color32::from_gray(130)),
+            RichText::new(if profile == Profile::Cdc {
+                "USB CDC ignores the configured baud rate; ELI1 frames are ACK-gated."
+            } else {
+                "Select the EEPROM serial of the FT245 asynchronous FIFO board."
+            })
+            .size(11.0)
+            .color(Color32::from_gray(130)),
         );
     }
 
@@ -1241,9 +1299,14 @@ impl ElTermApp {
                 "Automatically send final framebuffer when it changes",
             );
             ui.label(
-                RichText::new(
-                    "Frames use Pico ELI1 keyframe/XOR + RAW/PackBits and wait for ELA1 ACK.",
-                )
+                RichText::new(match self.state.device.profile {
+                    Profile::Cdc => {
+                        "Frames use Pico ELI1 keyframe/XOR + RAW/PackBits and wait for ELA1 ACK."
+                    }
+                    Profile::HsR3 => {
+                        "ELH3 streams complete raw panel frames with hardware FIFO backpressure."
+                    }
+                })
                 .size(12.0)
                 .color(Color32::from_gray(140)),
             );
@@ -1381,7 +1444,11 @@ impl ElTermApp {
                         "Disconnected"
                     });
                     ui.separator();
-                    ui.label(format!("ELI1: {} Hz", self.state.requested_refresh_hz()));
+                    ui.label(format!(
+                        "{} · {} Hz",
+                        self.state.device.profile.protocol(),
+                        self.state.requested_refresh_hz()
+                    ));
                 });
             });
     }
@@ -1394,7 +1461,11 @@ impl eframe::App for ElTermApp {
             self.terminal_captured = false;
         }
         let context = root_ui.ctx().clone();
-        if self.preview.wants_continuous_repaint() {
+        if self.preview.wants_continuous_repaint()
+            || (self.state.device.profile == Profile::HsR3
+                && self.state.device.is_connected()
+                && self.state.auto_send_frames)
+        {
             context.request_repaint();
         } else {
             context.request_repaint_after(Duration::from_millis(16));

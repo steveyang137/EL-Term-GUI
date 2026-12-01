@@ -100,7 +100,7 @@ fn worker(command_rx: Receiver<WorkerCommand>, event_tx: Sender<TransportEvent>)
                             let _ = event_tx.send(TransportEvent::Connected(config.address));
                         }
                         Err(error) => {
-                            let _ = event_tx.send(TransportEvent::Error(format!(
+                            let _ = event_tx.send(TransportEvent::ConnectFailed(format!(
                                 "could not open {}: {error}",
                                 config.address
                             )));
@@ -179,7 +179,7 @@ fn worker(command_rx: Receiver<WorkerCommand>, event_tx: Sender<TransportEvent>)
                                         event_tx.send(TransportEvent::Connected(config.address));
                                 }
                                 Err(error) => {
-                                    let _ = event_tx.send(TransportEvent::Error(format!(
+                                    let _ = event_tx.send(TransportEvent::ConnectFailed(format!(
                                         "could not open {}: {error}",
                                         config.address
                                     )));

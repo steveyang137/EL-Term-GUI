@@ -723,6 +723,7 @@ version = "0.1.0"
 dependencies = [
  "ashpd",
  "bytemuck",
+ "cc",
  "crc32fast",
  "eframe",
  "font8x8",
@@ -732,6 +733,7 @@ dependencies = [
  "gstreamer-video",
  "mpris",
  "phira-renderer",
+ "pkg-config",
  "portable-pty",
  "rfd",
  "rustfft",
@@ -2428,6 +2430,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "phira-renderer"
 version = "0.1.0"
+source = "git+https://github.com/steveyang137/Phira-Render.git?rev=c80fd49275ac0e6efa59b262ed49703f9da7bb79#c80fd49275ac0e6efa59b262ed49703f9da7bb79"
 dependencies = [
  "serde",
  "serde_json",

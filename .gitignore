@@ -1,2 +1,5 @@
 /target
 /.idea
+/.cargo/*
+!/.cargo/config.local.example.toml
+__pycache__/

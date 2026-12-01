@@ -8,13 +8,13 @@ use crate::{
     phira::PhiraPlayer,
     protocol::{
         Ack, AckDecoder, AckOutcome, AckStatus, FRAME_BYTES, FRAME_HEIGHT, FRAME_WIDTH, ImageKind,
-        ImageSender, Transmission,
+        ImageSender, Transmission, hs,
     },
     screen_capture::{CaptureScaleMode, ScreenCapture},
     sources::{FrameSource, TestPattern, TestPatternSource},
     system_dashboard::SystemDashboard,
     terminal::TerminalModel,
-    transport::{DeviceInfo, SerialTransport, Transport, TransportConfig, TransportEvent},
+    transport::{DeviceInfo, Profile, SerialTransport, Transport, TransportConfig, TransportEvent},
     video::{BinarizationMode, VideoPlayer},
 };
 
@@ -96,6 +96,8 @@ impl FrameSourceKind {
 
 #[derive(Clone, Debug, Default)]
 pub struct DeviceState {
+    pub profile: Profile,
+    pub hs_fps: u8,
     pub devices: Vec<DeviceInfo>,
     pub selected_device: Option<usize>,
     pub manual_address: String,
@@ -111,7 +113,7 @@ impl DeviceState {
     }
 
     pub fn selected_address(&self) -> Option<&str> {
-        (!self.manual_address.trim().is_empty())
+        (self.profile == Profile::Cdc && !self.manual_address.trim().is_empty())
             .then_some(self.manual_address.trim())
             .or_else(|| {
                 self.selected_device
@@ -121,7 +123,7 @@ impl DeviceState {
     }
 }
 
-/// GUI-independent coordinator for frame sources, ELI1 protocol and transport.
+/// GUI-independent coordinator for frame sources, protocol and transport.
 pub struct AppState {
     active_page: Page,
     active_source: FrameSourceKind,
@@ -133,6 +135,9 @@ pub struct AppState {
     last_test_pattern_tick: Instant,
     ack_decoder: AckDecoder,
     image_sender: ImageSender,
+    hs_next_sequence: u32,
+    hs_in_flight: Option<u32>,
+    hs_next_send: Instant,
     transport: Box<dyn Transport>,
     pub device: DeviceState,
     pub debug: DebugState,
@@ -164,10 +169,14 @@ impl Default for AppState {
             last_test_pattern_tick: Instant::now(),
             ack_decoder: AckDecoder::default(),
             image_sender: ImageSender::default(),
+            hs_next_sequence: 1,
+            hs_in_flight: None,
+            hs_next_send: Instant::now(),
             transport,
             device: DeviceState {
                 // USB CDC ignores the configured baud rate; 115200 matches the Pico tool default.
                 baud_rate: 115_200,
+                hs_fps: hs::MAX_FPS,
                 ..DeviceState::default()
             },
             debug: DebugState::default(),
@@ -194,6 +203,10 @@ impl AppState {
         }
 
         if self.auto_send_frames && self.device.is_connected() {
+            if self.device.profile == Profile::HsR3 {
+                self.tick_hs(now);
+                return;
+            }
             if self.frame_revision != self.last_queued_revision {
                 match self
                     .image_sender
@@ -266,9 +279,34 @@ impl AppState {
         }
     }
 
+    pub fn set_profile(&mut self, profile: Profile) {
+        if self.device.profile == profile || self.device.connecting || self.device.is_connected() {
+            return;
+        }
+        self.transport = match profile {
+            Profile::Cdc => Box::new(SerialTransport::default()),
+            #[cfg(target_os = "linux")]
+            Profile::HsR3 => Box::new(crate::transport::hs::BulkTransport::default()),
+            #[cfg(not(target_os = "linux"))]
+            Profile::HsR3 => return,
+        };
+        self.device.profile = profile;
+        self.device.devices.clear();
+        self.device.selected_device = None;
+        self.device.last_error = None;
+        self.metrics = Metrics::default();
+        self.refresh_devices();
+    }
+
     pub fn connect_selected_device(&mut self) {
         let Some(address) = self.device.selected_address().map(ToOwned::to_owned) else {
-            self.record_error("select a serial device or enter a device path".to_owned());
+            self.record_error(
+                match self.device.profile {
+                    Profile::Cdc => "select a serial device or enter a device path",
+                    Profile::HsR3 => "select an EL-Term HS R3 EEPROM serial",
+                }
+                .to_owned(),
+            );
             return;
         };
         self.device.connecting = true;
@@ -494,7 +532,10 @@ impl AppState {
     }
 
     pub fn requested_refresh_hz(&self) -> u8 {
-        self.image_sender.refresh_hz()
+        match self.device.profile {
+            Profile::Cdc => self.image_sender.refresh_hz(),
+            Profile::HsR3 => self.device.hs_fps,
+        }
     }
 
     pub fn waiting_for_ack(&self) -> bool {
@@ -590,11 +631,50 @@ impl AppState {
         });
     }
 
+    fn tick_hs(&mut self, now: Instant) {
+        // final_frame is the one replaceable waiting slot. Assign a sequence
+        // only when dispatching it, and finish that packet before dispatching another.
+        if self.hs_in_flight.is_some()
+            || now < self.hs_next_send
+            || self.frame_revision == self.last_queued_revision
+        {
+            return;
+        }
+        let sequence = self.hs_next_sequence;
+        let period = Duration::from_secs_f64(1.0 / f64::from(self.device.hs_fps));
+        // Keep the scheduled phase across repaint jitter. After a missed
+        // period, resume from this frame without accumulating send credits.
+        self.hs_next_send += period;
+        if self.hs_next_send <= now {
+            self.hs_next_send = now + period;
+        }
+        match hs::encode(&self.final_frame, sequence).and_then(|bytes| self.transport.send(bytes)) {
+            Ok(()) => {
+                self.hs_in_flight = Some(sequence);
+                self.hs_next_sequence = sequence.wrapping_add(1);
+                self.last_queued_revision = self.frame_revision;
+            }
+            Err(error) => self.record_error(error),
+        }
+    }
+
     fn handle_transport_event(&mut self, event: TransportEvent) {
         match event {
             TransportEvent::Devices(devices) => {
+                let selected = self
+                    .device
+                    .selected_device
+                    .and_then(|i| self.device.devices.get(i))
+                    .map(|d| d.address.clone());
                 self.device.devices = devices;
-                if self.device.devices.is_empty() {
+                if self.device.profile == Profile::HsR3 {
+                    self.device.selected_device = self
+                        .device
+                        .devices
+                        .iter()
+                        .position(|d| Some(&d.address) == selected.as_ref())
+                        .or_else(|| (self.device.devices.len() == 1).then_some(0));
+                } else if self.device.devices.is_empty() {
                     self.device.selected_device = None;
                 } else if self
                     .device
@@ -603,10 +683,7 @@ impl AppState {
                 {
                     self.device.selected_device = Some(0);
                 }
-                self.record_event(format!(
-                    "Found {} serial device(s)",
-                    self.device.devices.len()
-                ));
+                self.record_event(format!("Found {} device(s)", self.device.devices.len()));
             }
             TransportEvent::Connected(address) => {
                 self.device.connected_address = Some(address.clone());
@@ -615,10 +692,21 @@ impl AppState {
                 self.last_queued_revision = 0;
                 self.ack_decoder.clear();
                 self.image_sender.reset_session();
-                self.record_event(format!("Connected to {address} using ELI1"));
+                self.hs_next_sequence = 1;
+                self.hs_in_flight = None;
+                self.hs_next_send = self.started_at;
+                self.record_event(format!(
+                    "Connected to {address} using {}",
+                    self.device.profile.protocol()
+                ));
+            }
+            TransportEvent::ConnectFailed(error) => {
+                self.device.connecting = false;
+                self.record_error(error);
             }
             TransportEvent::Disconnected(address) => {
                 self.device.connected_address = None;
+                self.hs_in_flight = None;
                 self.device.connecting = false;
                 self.last_queued_revision = 0;
                 self.ack_decoder.clear();
@@ -633,7 +721,22 @@ impl AppState {
                     }
                 }
             }
-            TransportEvent::Sent(length) => self.metrics.record_tx(self.elapsed(), length),
+            TransportEvent::Sent(length) => {
+                self.metrics.record_tx(self.elapsed(), length);
+                if let Some(sequence) = self.hs_in_flight.take() {
+                    self.metrics.record_frame(self.elapsed(), sequence);
+                    self.metrics.last_payload_bytes = FRAME_BYTES;
+                    self.metrics.last_compression_ratio = 1.0;
+                    self.debug.push(LogEntry {
+                        timestamp: self.elapsed(),
+                        direction: LogDirection::Tx,
+                        packet_kind: Some(TrafficKind::HsFrame),
+                        length,
+                        frame_id: Some(sequence),
+                        summary: "Raw panel frame written to USB".into(),
+                    });
+                }
+            }
             TransportEvent::Error(error) => self.record_error(error),
         }
     }
@@ -711,8 +814,51 @@ impl AppState {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        path::Path,
+        thread,
+        time::{Duration, Instant},
+    };
+
     use super::{AppState, EL_SCREEN_HEIGHT, EL_SCREEN_WIDTH, FrameSourceKind};
     use crate::sources::TestPattern;
+    use crate::transport::TransportEvent;
+
+    #[test]
+    fn serial_open_failure_allows_another_connection_attempt() {
+        let mut state = AppState::default();
+        let address = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("Cargo.toml")
+            .join("missing-port")
+            .display()
+            .to_string();
+        state.device.manual_address = address.clone();
+
+        for _ in 0..2 {
+            state.connect_selected_device();
+            assert!(state.device.connecting);
+            assert!(state.device.last_error.is_none());
+            state.handle_transport_event(TransportEvent::Error("device discovery failed".into()));
+            assert!(state.device.connecting);
+
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                state.tick(Instant::now());
+                if state
+                    .device
+                    .last_error
+                    .as_ref()
+                    .is_some_and(|error| error.contains(&address))
+                {
+                    break;
+                }
+                assert!(Instant::now() < deadline, "missing serial open error");
+                thread::sleep(Duration::from_millis(2));
+            }
+            assert!(!state.device.connecting);
+            assert!(!state.device.is_connected());
+        }
+    }
 
     #[test]
     fn pattern_updates_the_authoritative_frame() {
@@ -723,5 +869,78 @@ mod tests {
         assert_eq!(state.final_frame().width, EL_SCREEN_WIDTH);
         assert_eq!(state.final_frame().height, EL_SCREEN_HEIGHT);
         assert!(state.final_frame().pixels.iter().all(|pixel| *pixel == 1));
+    }
+
+    #[test]
+    fn bulk_completion_releases_only_the_latest_revision_at_the_host_rate() {
+        use crate::protocol::hs;
+        use crate::transport::{Profile, Transport, TransportConfig};
+        use std::sync::mpsc::{self, Sender};
+
+        struct Recorder(Sender<Vec<u8>>);
+        impl Transport for Recorder {
+            fn refresh_devices(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn connect(&self, _: TransportConfig) -> Result<(), String> {
+                Ok(())
+            }
+            fn disconnect(&self) -> Result<(), String> {
+                Ok(())
+            }
+            fn send(&self, bytes: Vec<u8>) -> Result<(), String> {
+                self.0.send(bytes).map_err(|e| e.to_string())
+            }
+            fn poll(&mut self) -> Vec<TransportEvent> {
+                vec![]
+            }
+        }
+
+        let mut state = AppState::default();
+        let (tx, rx) = mpsc::channel();
+        state.transport = Box::new(Recorder(tx));
+        state.device.profile = Profile::HsR3;
+        state.handle_transport_event(TransportEvent::Connected("R3".into()));
+        let now = Instant::now();
+        state.hs_next_send = now;
+        let period = Duration::from_secs_f64(1.0 / 120.0);
+        state.set_test_pattern(TestPattern::White);
+        state.tick(now);
+        assert_eq!(hs::validate(&rx.try_recv().unwrap()).unwrap(), 1);
+        state.set_test_pattern(TestPattern::Black);
+        state.tick(now);
+        state.set_test_pattern(TestPattern::Border);
+        state.tick(now);
+        assert!(rx.try_recv().is_err());
+        state.handle_transport_event(TransportEvent::Sent(hs::PACKET));
+        state.tick(now);
+        assert!(rx.try_recv().is_err());
+        let later = now + Duration::from_millis(10);
+        state.tick(later);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            hs::encode(state.final_frame(), 2).unwrap()
+        );
+        state.handle_transport_event(TransportEvent::Sent(hs::PACKET));
+        // The second tick was late. A changed frame is still eligible at
+        // the original third slot, even though less than one period elapsed.
+        state.set_test_pattern(TestPattern::Black);
+        state.tick(now + 2 * period);
+        assert_eq!(hs::validate(&rx.try_recv().unwrap()).unwrap(), 3);
+        state.handle_transport_event(TransportEvent::Sent(hs::PACKET));
+        state.tick(later + Duration::from_millis(20));
+        assert!(rx.try_recv().is_err());
+        let resume = now + Duration::from_secs(1);
+        state.set_test_pattern(TestPattern::White);
+        state.tick(resume);
+        assert_eq!(hs::validate(&rx.try_recv().unwrap()).unwrap(), 4);
+        assert_eq!(state.hs_next_send, resume + period);
+        state.handle_transport_event(TransportEvent::Disconnected("R3".into()));
+        state.handle_transport_event(TransportEvent::Connected("R3".into()));
+        state.tick(resume + period);
+        assert_eq!(
+            rx.try_recv().unwrap(),
+            hs::encode(state.final_frame(), 1).unwrap()
+        );
     }
 }

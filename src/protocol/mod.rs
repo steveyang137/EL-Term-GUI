@@ -1,5 +1,7 @@
 //! Pico-compatible ELI1 image transport and ELA1 ACK state machine.
 
+pub mod hs;
+
 use std::{
     error::Error,
     fmt,
@@ -307,9 +309,16 @@ impl ImageSender {
             return SenderPoll::default();
         }
         if pending.attempts >= self.max_attempts {
+            let pending = self.pending.take().expect("pending retry target exists");
             let sequence = pending.sequence;
-            self.pending = None;
             self.reference = None;
+            if timed_out {
+                self.next_sequence = sequence.wrapping_add(1);
+                self.queued.get_or_insert(QueuedFrame {
+                    revision: pending.revision,
+                    bytes: pending.frame,
+                });
+            }
             return SenderPoll {
                 transmission: None,
                 error: Some(format!(
@@ -681,6 +690,83 @@ mod tests {
         assert_eq!(second.kind, ImageKind::XorDelta);
         assert_eq!(second.codec, ImageCodec::PackBits);
         assert_eq!(second.payload_len, 500);
+    }
+
+    #[test]
+    fn ack_timeout_recovers_a_static_frame_without_another_queue_call() {
+        check_ack_timeout_recovery(false);
+    }
+
+    #[test]
+    fn ack_timeout_recovers_the_latest_queued_frame() {
+        check_ack_timeout_recovery(true);
+    }
+
+    fn check_ack_timeout_recovery(queue_newer_frame: bool) {
+        let mut sender = ImageSender::default();
+        let mut now = Instant::now();
+        let packed: Vec<_> = (0..FRAME_BYTES).map(|i| (i % 251) as u8).collect();
+        let mut frame = frame_from_packed(&packed);
+        sender.queue_frame(1, &frame).unwrap();
+        let first = sender.poll(now).transmission.unwrap();
+        sender.handle_ack(&Ack {
+            sequence: first.sequence,
+            status: AckStatus::Ok,
+            refresh_hz: 120,
+            reference_crc: crc32fast::hash(&packed),
+        });
+
+        frame.set_pixel(0, 0, true);
+        sender.queue_frame(2, &frame).unwrap();
+        now += Duration::from_millis(10);
+        let delta = sender.poll(now).transmission.unwrap();
+        assert_eq!(delta.kind, ImageKind::XorDelta);
+        let expected_revision = if queue_newer_frame {
+            frame.set_pixel(1, 0, true);
+            sender.queue_frame(3, &frame).unwrap();
+            3
+        } else {
+            2
+        };
+
+        for attempt in 2..=3 {
+            now += sender.ack_timeout;
+            let retry = sender.poll(now).transmission.unwrap();
+            assert_eq!(retry.bytes, delta.bytes);
+            assert_eq!(retry.attempt, attempt);
+        }
+        now += sender.ack_timeout;
+        let exhausted = sender.poll(now);
+        assert!(exhausted.error.unwrap().contains("ACK timeout"));
+        assert!(exhausted.transmission.is_none());
+
+        let recovery = sender.poll(now).transmission.expect("recovery keyframe");
+        assert_eq!(recovery.kind, ImageKind::Keyframe);
+        assert_eq!(recovery.attempt, 1);
+        assert_ne!(recovery.sequence, delta.sequence);
+        let ack = Ack {
+            sequence: recovery.sequence,
+            status: AckStatus::Ok,
+            refresh_hz: 120,
+            reference_crc: crc32fast::hash(&frame.packed_msb_first()),
+        };
+        assert_eq!(
+            sender.handle_ack(&Ack {
+                sequence: delta.sequence,
+                ..ack
+            }),
+            AckOutcome::Unexpected {
+                sequence: delta.sequence
+            }
+        );
+        assert_eq!(
+            sender.handle_ack(&ack),
+            AckOutcome::Accepted {
+                sequence: recovery.sequence,
+                revision: expected_revision
+            }
+        );
+        assert!(sender.poll(now + sender.ack_timeout).transmission.is_none());
     }
 
     #[test]

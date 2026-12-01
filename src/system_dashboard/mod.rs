@@ -114,153 +114,75 @@ impl SystemDashboard {
 
     fn render_frame(&self) -> Frame {
         let mut frame = Frame::blank(self.width, self.height);
-        draw_text(&mut frame, "SYSTEM CONTROL", 20, 14, 2);
-        draw_text(
-            &mut frame,
-            &truncate(&self.snapshot.hostname, 34),
-            22,
-            40,
-            1,
-        );
-        draw_text(
+        draw_dot_grid(&mut frame, 8, 54, 624, 334, 32, 24);
+        draw_hazard_band(&mut frame, 0, 0, self.width.min(640), 7, 14);
+        draw_text(&mut frame, "EL-TERM / MAGI SYS", 16, 13, 2);
+
+        let condition = system_condition(&self.snapshot);
+        draw_ui_text(&mut frame, &format!("STATUS:{condition}"), 424, 11);
+        draw_ui_text(
             &mut frame,
             &format!("UP {}", format_duration(self.snapshot.uptime_seconds)),
-            500,
-            20,
+            480,
+            29,
+        );
+        draw_text(
+            &mut frame,
+            &truncate(&self.snapshot.hostname, 26),
+            16,
+            37,
             1,
         );
+        fill_rect(&mut frame, 0, 49, self.width.min(640), 2, true);
+        fill_rect(&mut frame, 318, 49, 92, 4, true);
 
-        draw_panel(&mut frame, 20, 62, 290, 148, "CPU");
+        draw_tech_panel(&mut frame, 12, 62, 390, 158, "A-01 PROCESSOR");
+        draw_ui_text(&mut frame, "SYNC RATIO", 28, 84);
         draw_text(
             &mut frame,
             &format!("{:05.1}%", self.snapshot.cpu_usage),
-            36,
-            90,
-            2,
+            28,
+            103,
+            3,
         );
-        draw_text(
+        draw_ui_text(
             &mut frame,
-            &format!("{} MHZ", self.snapshot.cpu_frequency_mhz),
-            178,
-            96,
-            1,
+            &format!("CLOCK {:>5} MHZ", self.snapshot.cpu_frequency_mhz),
+            226,
+            84,
         );
-        draw_bar(
+        draw_core_bars(&mut frame, &self.snapshot.per_cpu_usage, 228, 105, 150, 42);
+        draw_segmented_bar(
             &mut frame,
-            36,
-            120,
-            256,
-            10,
+            28,
+            153,
+            350,
+            11,
             self.snapshot.cpu_usage / 100.0,
+            20,
         );
-        draw_core_bars(&mut frame, &self.snapshot.per_cpu_usage, 36, 140, 256, 28);
-        draw_history(&mut frame, &self.cpu_history, 36, 176, 256, 20, 100.0);
+        draw_history_grid(&mut frame, 28, 174, 350, 25, 4);
+        draw_history(&mut frame, &self.cpu_history, 28, 174, 350, 25, 100.0);
+        draw_ui_text(&mut frame, &truncate(&self.snapshot.cpu_brand, 43), 28, 201);
 
-        draw_panel(&mut frame, 330, 62, 290, 148, "MEMORY");
-        draw_text(
+        draw_tech_panel(&mut frame, 12, 230, 390, 158, "B-02 I/O NETWORK");
+        draw_ui_text(
             &mut frame,
             &format!(
-                "{} / {}",
-                format_bytes(self.snapshot.memory_used),
-                format_bytes(self.snapshot.memory_total)
-            ),
-            346,
-            92,
-            1,
-        );
-        draw_bar(
-            &mut frame,
-            346,
-            116,
-            256,
-            14,
-            ratio(self.snapshot.memory_used, self.snapshot.memory_total),
-        );
-        draw_text(
-            &mut frame,
-            &format!(
-                "SWAP {} / {}",
-                format_bytes(self.snapshot.swap_used),
-                format_bytes(self.snapshot.swap_total)
-            ),
-            346,
-            146,
-            1,
-        );
-        draw_text(
-            &mut frame,
-            &format!(
-                "TEMP {}",
-                self.snapshot
-                    .temperature_celsius
-                    .map(|temperature| format!("{temperature:.0} C"))
-                    .unwrap_or_else(|| "N/A".to_owned())
-            ),
-            346,
-            174,
-            1,
-        );
-
-        draw_panel(&mut frame, 20, 226, 290, 154, "STORAGE");
-        draw_text(
-            &mut frame,
-            &truncate(&self.snapshot.disk_name, 28),
-            36,
-            256,
-            1,
-        );
-        draw_text(
-            &mut frame,
-            &format!(
-                "{} / {}",
-                format_bytes(self.snapshot.disk_used),
-                format_bytes(self.snapshot.disk_total)
-            ),
-            36,
-            282,
-            1,
-        );
-        draw_bar(
-            &mut frame,
-            36,
-            306,
-            256,
-            14,
-            ratio(self.snapshot.disk_used, self.snapshot.disk_total),
-        );
-        draw_text(
-            &mut frame,
-            &format!(
-                "LOAD {:.2} {:.2} {:.2}",
-                self.snapshot.load_average[0],
-                self.snapshot.load_average[1],
-                self.snapshot.load_average[2]
-            ),
-            36,
-            342,
-            1,
-        );
-
-        draw_panel(&mut frame, 330, 226, 290, 154, "NETWORK");
-        draw_text(
-            &mut frame,
-            &format!(
-                "DOWN {}/S",
+                "RX {:>10}/S",
                 format_bytes(self.snapshot.network_received_per_second)
             ),
-            346,
-            256,
-            1,
+            28,
+            252,
         );
-        draw_text(
+        draw_ui_text(
             &mut frame,
             &format!(
-                "UP   {}/S",
+                "TX {:>10}/S",
                 format_bytes(self.snapshot.network_transmitted_per_second)
             ),
-            346,
-            278,
-            1,
+            218,
+            252,
         );
         let network_peak = self
             .receive_history
@@ -270,24 +192,119 @@ impl SystemDashboard {
             .max()
             .unwrap_or(1)
             .max(1) as f32;
+        draw_history_grid(&mut frame, 28, 279, 350, 35, 4);
         draw_history(
             &mut frame,
             &self.receive_history,
-            346,
-            310,
-            256,
-            24,
+            28,
+            279,
+            350,
+            35,
             network_peak,
         );
+        draw_ui_text(&mut frame, "RECEIVE CHANNEL / 00", 28, 316);
+        draw_history_grid(&mut frame, 28, 335, 350, 34, 4);
         draw_history(
             &mut frame,
             &self.transmit_history,
-            346,
-            342,
-            256,
-            24,
+            28,
+            335,
+            350,
+            34,
             network_peak,
         );
+        draw_ui_text(&mut frame, "TRANSMIT CH / 01", 28, 371);
+
+        draw_tech_panel(&mut frame, 414, 62, 214, 96, "C-03 MEMORY");
+        draw_ui_text(
+            &mut frame,
+            &format!(
+                "{} / {}",
+                format_bytes(self.snapshot.memory_used),
+                format_bytes(self.snapshot.memory_total)
+            ),
+            430,
+            84,
+        );
+        draw_segmented_bar(
+            &mut frame,
+            430,
+            106,
+            180,
+            12,
+            ratio(self.snapshot.memory_used, self.snapshot.memory_total),
+            12,
+        );
+        draw_ui_text(
+            &mut frame,
+            &format!(
+                "SWP {} / {}",
+                format_bytes(self.snapshot.swap_used),
+                format_bytes(self.snapshot.swap_total)
+            ),
+            430,
+            128,
+        );
+
+        draw_tech_panel(&mut frame, 414, 168, 214, 96, "D-04 STORAGE");
+        draw_ui_text(
+            &mut frame,
+            &truncate(&self.snapshot.disk_name, 21),
+            430,
+            190,
+        );
+        draw_ui_text(
+            &mut frame,
+            &format!(
+                "{} / {}",
+                format_bytes(self.snapshot.disk_used),
+                format_bytes(self.snapshot.disk_total)
+            ),
+            430,
+            210,
+        );
+        draw_segmented_bar(
+            &mut frame,
+            430,
+            231,
+            180,
+            12,
+            ratio(self.snapshot.disk_used, self.snapshot.disk_total),
+            12,
+        );
+
+        draw_tech_panel(&mut frame, 414, 274, 214, 114, "E-05 ENVIRONMENT");
+        draw_ui_text(
+            &mut frame,
+            &format!(
+                "THERMAL  {}",
+                self.snapshot
+                    .temperature_celsius
+                    .map(|temperature| format!("{temperature:>4.0} C"))
+                    .unwrap_or_else(|| "  N/A".to_owned())
+            ),
+            430,
+            298,
+        );
+        draw_ui_text(
+            &mut frame,
+            &format!("LOAD-01  {:>5.2}", self.snapshot.load_average[0]),
+            430,
+            318,
+        );
+        draw_ui_text(
+            &mut frame,
+            &format!("LOAD-05  {:>5.2}", self.snapshot.load_average[1]),
+            430,
+            337,
+        );
+        draw_ui_text(
+            &mut frame,
+            &format!("LOAD-15  {:>5.2}", self.snapshot.load_average[2]),
+            430,
+            356,
+        );
+        draw_hazard_band(&mut frame, 430, 375, 180, 5, 10);
         frame
     }
 }
@@ -392,16 +409,199 @@ fn push_history<T>(history: &mut VecDeque<T>, value: T) {
     history.push_back(value);
 }
 
-fn draw_panel(frame: &mut Frame, x: usize, y: usize, width: usize, height: usize, title: &str) {
-    draw_rect_outline(frame, x, y, width, height, 2);
-    fill_rect(frame, x + 8, y - 1, title.len() * 8 + 8, 11, false);
-    draw_text(frame, title, x + 12, y + 1, 1);
+fn system_condition(snapshot: &SystemSnapshot) -> &'static str {
+    let memory = ratio(snapshot.memory_used, snapshot.memory_total);
+    let temperature = snapshot.temperature_celsius.unwrap_or(0.0);
+    if snapshot.cpu_usage >= 92.0 || memory >= 0.95 || temperature >= 88.0 {
+        "ALERT"
+    } else if snapshot.cpu_usage >= 75.0 || memory >= 0.82 || temperature >= 76.0 {
+        "CAUTION"
+    } else {
+        "NOMINAL"
+    }
 }
 
-fn draw_bar(frame: &mut Frame, x: usize, y: usize, width: usize, height: usize, value: f32) {
-    draw_rect_outline(frame, x, y, width, height, 1);
-    let filled = ((width.saturating_sub(4)) as f32 * value.clamp(0.0, 1.0)) as usize;
-    fill_rect(frame, x + 2, y + 2, filled, height.saturating_sub(4), true);
+fn draw_tech_panel(
+    frame: &mut Frame,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    title: &str,
+) {
+    let cut = 10;
+    let right = x + width.saturating_sub(1);
+    let bottom = y + height.saturating_sub(1);
+    fill_rect(
+        frame,
+        x + 1,
+        y + 1,
+        width.saturating_sub(2),
+        height.saturating_sub(2),
+        false,
+    );
+    draw_line(frame, x + cut, y, right - cut, y, true);
+    draw_line(frame, right - cut, y, right, y + cut, true);
+    draw_line(frame, right, y + cut, right, bottom - cut, true);
+    draw_line(frame, right, bottom - cut, right - cut, bottom, true);
+    draw_line(frame, right - cut, bottom, x + cut, bottom, true);
+    draw_line(frame, x + cut, bottom, x, bottom - cut, true);
+    draw_line(frame, x, bottom - cut, x, y + cut, true);
+    draw_line(frame, x, y + cut, x + cut, y, true);
+    let inner_right = right.saturating_sub(1);
+    let inner_bottom = bottom.saturating_sub(1);
+    draw_line(frame, x + cut + 1, y + 1, inner_right - cut, y + 1, true);
+    draw_line(
+        frame,
+        inner_right - cut,
+        y + 1,
+        inner_right,
+        y + cut + 1,
+        true,
+    );
+    draw_line(
+        frame,
+        inner_right,
+        y + cut + 1,
+        inner_right,
+        inner_bottom - cut,
+        true,
+    );
+    draw_line(
+        frame,
+        inner_right,
+        inner_bottom - cut,
+        inner_right - cut,
+        inner_bottom,
+        true,
+    );
+    draw_line(
+        frame,
+        inner_right - cut,
+        inner_bottom,
+        x + cut + 1,
+        inner_bottom,
+        true,
+    );
+    draw_line(
+        frame,
+        x + cut + 1,
+        inner_bottom,
+        x + 1,
+        inner_bottom - cut,
+        true,
+    );
+    draw_line(frame, x + 1, inner_bottom - cut, x + 1, y + cut + 1, true);
+    draw_line(frame, x + 1, y + cut + 1, x + cut + 1, y + 1, true);
+
+    let label_width = (title.chars().count() * 8 + 14).min(width.saturating_sub(34));
+    fill_rect(frame, x + 12, y + 2, label_width, 15, true);
+    draw_text_value(frame, title, x + 17, y + 5, 1, false);
+    fill_rect(frame, right.saturating_sub(15), y + 4, 3, 7, true);
+    fill_rect(frame, right.saturating_sub(9), y + 4, 3, 7, true);
+    fill_rect(frame, x + 5, bottom.saturating_sub(5), 28, 2, true);
+    fill_rect(
+        frame,
+        right.saturating_sub(33),
+        bottom.saturating_sub(5),
+        28,
+        2,
+        true,
+    );
+}
+
+fn draw_segmented_bar(
+    frame: &mut Frame,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    value: f32,
+    segments: usize,
+) {
+    if segments == 0 || width < segments {
+        return;
+    }
+    let gap = 2;
+    let segment_width = (width + gap) / segments;
+    let active = (value.clamp(0.0, 1.0) * segments as f32).ceil() as usize;
+    for index in 0..segments {
+        let segment_x = x + index * segment_width;
+        let visible_width = segment_width.saturating_sub(gap).max(1);
+        if index < active {
+            fill_rect(frame, segment_x, y, visible_width, height, true);
+        } else {
+            fill_rect(
+                frame,
+                segment_x,
+                y + height.saturating_sub(2),
+                visible_width,
+                2,
+                true,
+            );
+        }
+    }
+}
+
+fn draw_dot_grid(
+    frame: &mut Frame,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    step_x: usize,
+    step_y: usize,
+) {
+    for dot_y in (y..y.saturating_add(height)).step_by(step_y.max(1)) {
+        for dot_x in (x..x.saturating_add(width)).step_by(step_x.max(1)) {
+            fill_rect(frame, dot_x, dot_y, 2, 2, true);
+        }
+    }
+}
+
+fn draw_hazard_band(
+    frame: &mut Frame,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    period: usize,
+) {
+    fill_rect(frame, x, y, width, 1, true);
+    fill_rect(frame, x, y + height.saturating_sub(1), width, 1, true);
+    for stripe_x in (x..x.saturating_add(width + height)).step_by(period.max(2)) {
+        let start_x = stripe_x.saturating_sub(height);
+        draw_line(
+            frame,
+            start_x,
+            y + height.saturating_sub(1),
+            stripe_x,
+            y,
+            true,
+        );
+    }
+}
+
+fn draw_history_grid(
+    frame: &mut Frame,
+    x: usize,
+    y: usize,
+    width: usize,
+    height: usize,
+    rows: usize,
+) {
+    for row in 0..=rows {
+        let line_y = y + row * height / rows.max(1);
+        for line_x in (x..x + width).step_by(4) {
+            frame.set_pixel(line_x, line_y, true);
+        }
+    }
+    for column in 0..=7 {
+        let line_x = x + column * width / 7;
+        for line_y in (y..y + height).step_by(4) {
+            frame.set_pixel(line_x, line_y, true);
+        }
+    }
 }
 
 fn draw_core_bars(
@@ -470,18 +670,32 @@ fn draw_history<T: Copy + HistoryValue>(
     }
 }
 
-fn draw_rect_outline(
-    frame: &mut Frame,
-    x: usize,
-    y: usize,
-    width: usize,
-    height: usize,
-    thickness: usize,
-) {
-    fill_rect(frame, x, y, width, thickness, true);
-    fill_rect(frame, x, y + height - thickness, width, thickness, true);
-    fill_rect(frame, x, y, thickness, height, true);
-    fill_rect(frame, x + width - thickness, y, thickness, height, true);
+fn draw_line(frame: &mut Frame, x0: usize, y0: usize, x1: usize, y1: usize, on: bool) {
+    let (mut x0, mut y0) = (x0 as isize, y0 as isize);
+    let (x1, y1) = (x1 as isize, y1 as isize);
+    let dx = (x1 - x0).abs();
+    let sx = if x0 < x1 { 1 } else { -1 };
+    let dy = -(y1 - y0).abs();
+    let sy = if y0 < y1 { 1 } else { -1 };
+    let mut error = dx + dy;
+
+    loop {
+        if x0 >= 0 && y0 >= 0 {
+            frame.set_pixel(x0 as usize, y0 as usize, on);
+        }
+        if x0 == x1 && y0 == y1 {
+            break;
+        }
+        let doubled = error * 2;
+        if doubled >= dy {
+            error += dy;
+            x0 += sx;
+        }
+        if doubled <= dx {
+            error += dx;
+            y0 += sy;
+        }
+    }
 }
 
 fn fill_rect(frame: &mut Frame, x: usize, y: usize, width: usize, height: usize, on: bool) {
@@ -493,6 +707,27 @@ fn fill_rect(frame: &mut Frame, x: usize, y: usize, width: usize, height: usize,
 }
 
 fn draw_text(frame: &mut Frame, text: &str, x: usize, y: usize, scale: usize) {
+    draw_text_value(frame, text, x, y, scale, true);
+}
+
+fn draw_ui_text(frame: &mut Frame, text: &str, x: usize, y: usize) {
+    draw_text_scaled_value(frame, text, x, y, 1, 2, true);
+}
+
+fn draw_text_value(frame: &mut Frame, text: &str, x: usize, y: usize, scale: usize, on: bool) {
+    draw_text_scaled_value(frame, text, x, y, scale, scale, on);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_text_scaled_value(
+    frame: &mut Frame,
+    text: &str,
+    x: usize,
+    y: usize,
+    scale_x: usize,
+    scale_y: usize,
+    on: bool,
+) {
     let mut cursor_x = x;
     for character in text.chars() {
         let character = if character.is_ascii() {
@@ -506,17 +741,17 @@ fn draw_text(frame: &mut Frame, text: &str, x: usize, y: usize, scale: usize) {
                     if row & (1 << glyph_x) != 0 {
                         fill_rect(
                             frame,
-                            cursor_x + glyph_x * scale,
-                            y + glyph_y * scale,
-                            scale,
-                            scale,
-                            true,
+                            cursor_x + glyph_x * scale_x,
+                            y + glyph_y * scale_y,
+                            scale_x,
+                            scale_y,
+                            on,
                         );
                     }
                 }
             }
         }
-        cursor_x += 8 * scale;
+        cursor_x += 8 * scale_x;
     }
 }
 
@@ -556,7 +791,7 @@ fn truncate(text: &str, max_characters: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{SystemDashboard, format_bytes, ratio};
+    use super::{SystemDashboard, SystemSnapshot, format_bytes, ratio, system_condition};
 
     #[test]
     fn byte_units_are_human_readable() {
@@ -577,5 +812,17 @@ mod tests {
         assert_eq!((frame.width, frame.height), (640, 400));
         assert!(frame.pixels.iter().all(|pixel| matches!(pixel, 0 | 1)));
         assert!(frame.pixels.contains(&1));
+        assert_eq!(frame.pixel(12, 62), Some(0));
+        assert_eq!(frame.pixel(22, 62), Some(1));
+    }
+
+    #[test]
+    fn system_condition_uses_eva_style_alert_thresholds() {
+        let mut snapshot = SystemSnapshot::default();
+        assert_eq!(system_condition(&snapshot), "NOMINAL");
+        snapshot.cpu_usage = 80.0;
+        assert_eq!(system_condition(&snapshot), "CAUTION");
+        snapshot.cpu_usage = 95.0;
+        assert_eq!(system_condition(&snapshot), "ALERT");
     }
 }

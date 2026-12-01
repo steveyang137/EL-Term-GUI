@@ -3,6 +3,12 @@ name = "elterm-pc"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+default = []
+# Optional chart integration. Local development can override the pinned Git
+# source through .cargo/config.toml without changing this manifest.
+phira = ["dep:phira-renderer"]
+
 [dependencies]
 ashpd = { version = "0.13.13", features = ["screencast"] }
 bytemuck = { version = "1.24.0", features = ["derive"] }
@@ -14,7 +20,7 @@ gst = { package = "gstreamer", version = "0.25.3" }
 gst-app = { package = "gstreamer-app", version = "0.25.2" }
 gst-video = { package = "gstreamer-video", version = "0.25.2" }
 mpris = "2.1.0"
-phira-renderer = { path = "../Phira-Render" }
+phira-renderer = { git = "https://github.com/steveyang137/Phira-Render.git", rev = "c80fd49275ac0e6efa59b262ed49703f9da7bb79", optional = true }
 portable-pty = "0.9.0"
 rfd = "0.17.2"
 rustfft = "6.4.1"
@@ -23,3 +29,7 @@ sysinfo = "0.39.6"
 tokio = { version = "1.53.1", features = ["macros", "rt", "time"] }
 unicode-width = "0.2.2"
 vt100 = "0.16.2"
+
+[build-dependencies]
+cc = "1"
+pkg-config = "0.3"
